@@ -19,19 +19,21 @@ module AjaxTabulatorRails
       end
 
       def sort_records(records)
-        sort_params = params[:sort] || {}
-        sort_conditions = []
+        sort_conditions = requested_sorts.filter_map do |field, direction|
+          next unless sortable_field?(field) && DefaultSortable::SORT_DIRECTIONS.include?(direction)
 
-        sort_params.each do |_, sort|
-          field = sort['field']
-          direction = sort['dir'] || 'asc'
-
-          backend_field = field_mappings[field] || field
-          if field.present? && %w[asc desc].include?(direction)
-            sort_conditions << "#{backend_field} #{direction}"
-          end
+          "#{field_mappings[field] || qualified_column(records, field) || field} #{direction}"
         end
-        records.order(sort_conditions.join(', '))
+        return apply_default_sort(records) if sort_conditions.empty?
+
+        records.reorder(Arel.sql(sort_conditions.join(', ')))
+      end
+
+      def qualified_column(records, field)
+        return unless records.klass.column_names.include?(field)
+
+        connection = records.klass.connection
+        "#{connection.quote_table_name(records.klass.table_name)}.#{connection.quote_column_name(field)}"
       end
 
       def paginate_records(records)

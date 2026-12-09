@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class <%= tabulator_name %> < AjaxTabulatorRails::ActiveRecord
+  # include AjaxTabulatorRails::MappedSortable
+
   def view_columns
     @view_columns ||= [
       # Define your columns here
@@ -23,6 +25,16 @@ class <%= tabulator_name %> < AjaxTabulatorRails::ActiveRecord
     # Define your raw records query here
   end
 
+  # The order the table opens in, as SQL.
+  def default_sort
+    # 'LOWER(posts.title) asc, posts.id asc'
+  end
+
+  # The column that opening order belongs to, sent to the browser as initial_sort.
+  def default_sort_column
+    # { field: 'title', dir: 'asc' }
+  end
+
   # Custom query method used to add a custom query for a particular field where headerFilterFunc: "customHeaderFilter" is set for the column.
   def custom_query(field, value)
     # Implement your custom query logic here
@@ -41,4 +53,14 @@ class <%= tabulator_name %> < AjaxTabulatorRails::ActiveRecord
     #   'created_at' => 'posts.created_at'         Maps to the created_at field from the posts table
     }
   end
+
+  # With MappedSortable: one SQL value per row for each computed or multi-value column.
+  # private
+  #
+  # def sort_expressions
+  #   {
+  #     'tags' => "(SELECT STRING_AGG(tags.name, ', ' ORDER BY tags.name) FROM tags
+  #                 INNER JOIN taggings ON taggings.tag_id = tags.id WHERE taggings.post_id = posts.id)"
+  #   }
+  # end
 end
