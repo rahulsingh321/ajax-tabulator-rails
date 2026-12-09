@@ -39,7 +39,7 @@ module AjaxTabulatorRails
 
       # A value the query selects "AS <field>" is what the column shows, so it wins over the model's own column.
       def selected_as?(records, field)
-        alias_pattern = /\bAS\s+["`]?#{Regexp.escape(field)}["`]?(?![\w])/i
+        alias_pattern = /\bAS\s+["`]?#{Regexp.escape(field)}["`]?(?!\w)/i
         records.select_values.any? { |value| value.to_s.match?(alias_pattern) }
       end
 
