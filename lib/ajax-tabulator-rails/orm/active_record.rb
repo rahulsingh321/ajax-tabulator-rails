@@ -31,9 +31,16 @@ module AjaxTabulatorRails
 
       def qualified_column(records, field)
         return unless records.klass.column_names.include?(field)
+        return if selected_as?(records, field)
 
         connection = records.klass.connection
         "#{connection.quote_table_name(records.klass.table_name)}.#{connection.quote_column_name(field)}"
+      end
+
+      # A value the query selects "AS <field>" is what the column shows, so it wins over the model's own column.
+      def selected_as?(records, field)
+        alias_pattern = /\bAS\s+["`]?#{Regexp.escape(field)}["`]?(?![\w])/i
+        records.select_values.any? { |value| value.to_s.match?(alias_pattern) }
       end
 
       def paginate_records(records)

@@ -54,6 +54,10 @@ class SortingDatabaseTest < Minitest::Test
     def default_sort_column = { field: 'name', dir: 'asc' }
   end
 
+  class SelectedNicknamePeopleTable < PeopleTable
+    def get_raw_records = GemPerson.joins(:team).select('gem_people.id, gem_people.name, UPPER(gem_teams.name) AS nickname')
+  end
+
   class MappedPeopleTable < PeopleTable
     include AjaxTabulatorRails::MappedSortable
 
@@ -107,6 +111,10 @@ class SortingDatabaseTest < Minitest::Test
 
   def test_a_column_shared_with_a_joined_table_sorts_by_the_table_model
     assert_equal %w[dave carol bob alice], names(PeopleTable, %w[name desc])
+  end
+
+  def test_a_value_the_query_selects_under_a_column_name_sorts_by_that_value
+    assert_equal %w[bob carol alice dave], names(SelectedNicknamePeopleTable, %w[nickname asc], %w[name asc])
   end
 
   def test_several_columns_sort_in_the_order_they_were_clicked
