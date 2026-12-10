@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'logger'
 require 'minitest/autorun'
 require 'active_support'
 require 'active_support/core_ext'
@@ -72,6 +73,16 @@ class SortingDatabaseTest < Minitest::Test
     def get_raw_records = super.order('gem_people.id desc')
   end
 
+  class ReverseTiebreakerPeopleTable < OrderedPeopleTable
+    private
+
+    def sort_tiebreakers(records) = [records.klass.arel_table[:id].desc]
+  end
+
+  class MappedReverseTiebreakerPeopleTable < ReverseTiebreakerPeopleTable
+    include AjaxTabulatorRails::MappedSortable
+  end
+
   def setup
     skip 'Set AJAX_TABULATOR_TEST_DATABASE_URL to a PostgreSQL database to run' unless DATABASE_URL
 
@@ -117,6 +128,12 @@ class SortingDatabaseTest < Minitest::Test
     assert_equal %w[bob carol alice dave], names(SelectedNicknamePeopleTable, %w[nickname asc], %w[name asc])
   end
 
+  def test_qualified_column_does_not_override_a_selected_value
+    table = SelectedNicknamePeopleTable.new({})
+
+    assert_nil table.qualified_column(table.get_raw_records, 'nickname')
+  end
+
   def test_several_columns_sort_in_the_order_they_were_clicked
     expected = %w[carol bob dave alice]
     assert_equal expected, names(PeopleTable, %w[team_name asc], %w[name desc])
@@ -145,6 +162,189 @@ class SortingDatabaseTest < Minitest::Test
     assert_equal 4, names(MappedPeopleTable, %w[missing asc]).size
   end
 
+  def test_plain_sorts_page_every_tied_record_exactly_once_in_both_directions
+    30.times { |index| person("extra#{index}", 'same', GemTeam.first, []) }
+    GemPerson.update_all(nickname: 'same')
+    expected = GemPerson.order(:id).pluck(:name)
+
+    %w[asc desc].each do |direction|
+      pages = (1..7).flat_map { |page| names(OrderedPeopleTable, ['nickname', direction], size: 5, page: page) }
+
+      assert_equal expected, pages, direction
+    end
+  end
+
+  def test_tiebreakers_can_be_overridden_in_both_sorters
+    [ReverseTiebreakerPeopleTable, MappedReverseTiebreakerPeopleTable].each do |table_class|
+      assert_equal %w[alice bob dave carol], names(table_class, %w[nickname asc])
+    end
+  end
+
+  def test_an_explicit_primary_key_sort_keeps_its_direction
+    [PeopleTable, MappedPeopleTable].each do |parent|
+      table_class = Class.new(parent) do
+        def view_columns = super + [{ field: 'id' }]
+      end
+
+      assert_equal %w[carol alice dave bob], names(table_class, %w[id desc])
+    end
+  end
+
+  def test_selected_aliases_sort_the_displayed_value_across_projection_types_and_sorters
+    [false, true].repeated_permutation(3) do |mapped, arel, distinct|
+      %w[nickname display_name].each do |field|
+        table_class = selected_alias_table(mapped: mapped, arel: arel, distinct: distinct, field: field)
+        context = "mapped=#{mapped}, arel=#{arel}, distinct=#{distinct}, field=#{field}"
+
+        assert_equal %w[bob carol alice dave], names(table_class, [field, 'asc'], %w[name asc]), context
+        assert_equal %w[alice dave bob carol], names(table_class, [field, 'desc'], %w[name asc]), context
+        pages = (1..4).flat_map { |page| names(table_class, [field, 'asc'], size: 1, page: page) }
+        assert_equal %w[bob carol dave alice], pages, context
+      end
+    end
+  end
+
+  def test_explicit_field_mappings_take_precedence_over_selected_aliases
+    [false, true].each do |mapped|
+      table_class = Class.new(selected_alias_table(mapped: mapped)) do
+        def field_mappings = super.merge('nickname' => 'gem_people.nickname')
+      end
+
+      assert_equal %w[bob alice dave carol], names(table_class, %w[nickname asc])
+    end
+  end
+
+  def test_explicit_sort_expressions_take_precedence_over_mappings_and_selected_aliases
+    table_class = Class.new(selected_alias_table(mapped: true, distinct: true)) do
+      def field_mappings = super.merge('nickname' => 'gem_people.nickname')
+
+      private
+
+      def sort_expressions = { 'nickname' => 'gem_people.name' }
+    end
+
+    assert_equal %w[alice bob carol dave], names(table_class, %w[nickname asc])
+  end
+
+  def test_grouped_projections_can_override_the_primary_key_tiebreaker
+    [false, true].each do |mapped|
+      table_class = Class.new(PeopleTable) do
+        include AjaxTabulatorRails::MappedSortable if mapped
+
+        def get_raw_records = GemPerson.select('team_id, COUNT(*) AS people_count').group(:team_id)
+        def view_columns = [{ field: 'people_count' }]
+
+        private
+
+        def sort_tiebreakers(records) = [records.klass.arel_table[:team_id].asc]
+      end
+
+      table = table_class.new({ sort: [{ field: 'people_count', dir: 'desc' }], page: 1, size: 10 })
+      assert_equal GemTeam.order(:id).pluck(:id), table.records.map(&:team_id)
+    end
+  end
+
+  def test_distinct_projections_without_a_primary_key_can_disable_tiebreaking
+    [false, true].each do |mapped|
+      table_class = Class.new(PeopleTable) do
+        include AjaxTabulatorRails::MappedSortable if mapped
+
+        def get_raw_records = GemPerson.select('nickname AS label').distinct
+        def view_columns = [{ field: 'label' }]
+
+        private
+
+        def sort_tiebreakers(_records) = []
+      end
+
+      table = table_class.new({ sort: { '0' => { field: 'label', dir: 'asc' } }, page: 1, size: 10 })
+      assert_equal ['Al', 'Dee', nil], table.records.map(&:label)
+    end
+  end
+
+  def test_eager_loaded_mapped_sorts_keep_their_association_order_across_pages
+    [false, true].each do |distinct|
+      table_class = Class.new(MappedPeopleTable) do
+        define_method(:get_raw_records) do
+          records = GemPerson.includes(:team, :tags).references(:gem_teams, :gem_tags)
+          distinct ? records.distinct : records
+        end
+      end
+
+      pages = (1..4).flat_map { |page| names(table_class, %w[tags asc], size: 1, page: page) }
+      assert_equal %w[bob alice dave carol], pages
+    end
+  end
+
+  def test_mapped_sorting_handles_distinct_written_in_the_projection
+    table_class = Class.new(MappedPeopleTable) do
+      def get_raw_records = GemPerson.joins(:team).left_joins(:tags).select('DISTINCT gem_people.*')
+    end
+
+    assert_equal %w[bob alice dave carol], names(table_class, %w[tags asc])
+  end
+
+  def test_an_unmapped_computed_field_falls_back_to_the_default_order
+    table_class = Class.new(DefaultSortPeopleTable) do
+      include AjaxTabulatorRails::MappedSortable
+
+      def view_columns = super + [{ field: 'unavailable' }]
+    end
+
+    assert_equal %w[alice bob carol dave], names(table_class, %w[unavailable desc])
+  end
+
+  def test_quoted_sql_and_arel_aliases_can_be_sorted
+    [false, true].repeated_permutation(2) do |mapped, arel|
+      table_class = Class.new(PeopleTable) do
+        include AjaxTabulatorRails::MappedSortable if mapped
+
+        define_method(:get_raw_records) do
+          expression = Arel::Nodes::NamedFunction.new('UPPER', [GemTeam.arel_table[:name]])
+          projection = arel ? Arel::Nodes::As.new(expression, Arel.sql('"Display Name"')) : 'UPPER(gem_teams.name) AS "Display Name"'
+          GemPerson.joins(:team).select('gem_people.*', projection).distinct
+        end
+
+        def view_columns = super + [{ field: 'Display Name' }]
+      end
+
+      assert_equal %w[bob carol dave alice], names(table_class, ['Display Name', 'asc'])
+    end
+  end
+
+  def test_arel_aliases_can_override_star_selected_model_columns_without_ambiguity
+    [false, true].repeated_permutation(3) do |mapped, distinct, arel|
+      table_class = Class.new(PeopleTable) do
+        include AjaxTabulatorRails::MappedSortable if mapped
+
+        define_method(:get_raw_records) do
+          projection = if arel
+                         [GemPerson.arel_table[Arel.star], Arel::Nodes::NamedFunction.new('UPPER', [GemTeam.arel_table[:name]]).as('nickname')]
+                       else
+                         ['gem_people.*, UPPER(gem_teams.name) AS nickname']
+                       end
+          records = GemPerson.joins(:team).select(*projection)
+          distinct ? records.distinct : records
+        end
+      end
+
+      table = table_class.new({ sort: [{ field: 'nickname', dir: 'asc' }], size: 10, page: 1 })
+      assert_equal %w[bob carol dave alice], table.records.map(&:name)
+      assert_equal %w[BLUE BLUE RED RED], table.records.map(&:nickname)
+    end
+  end
+
+  def test_unaliased_arel_functions_do_not_override_model_column_sorting
+    table_class = Class.new(PeopleTable) do
+      def get_raw_records
+        projection = Arel::Nodes::NamedFunction.new('UPPER', [GemTeam.arel_table[:name]])
+        GemPerson.joins(:team).select('gem_people.*', projection)
+      end
+    end
+
+    assert_equal %w[bob alice dave carol], names(table_class, %w[nickname asc])
+  end
+
   private
 
   def connection = ActiveRecord::Base.connection
@@ -152,6 +352,26 @@ class SortingDatabaseTest < Minitest::Test
   def person(name, nickname, team, tags)
     GemPerson.create!(name: name, nickname: nickname, team: team).tap do |created|
       tags.each { |label| GemTag.create!(person_id: created.id, label: label) }
+    end
+  end
+
+  def selected_alias_table(mapped: false, arel: false, distinct: false, field: 'nickname')
+    Class.new(PeopleTable) do
+      include AjaxTabulatorRails::MappedSortable if mapped
+
+      define_method(:get_raw_records) do
+        projection = if arel
+                       Arel::Nodes::NamedFunction.new('UPPER', [GemTeam.arel_table[:name]]).as(field)
+                     else
+                       "UPPER(gem_teams.name) AS #{field}"
+                     end
+        columns = %w[id name team_id].map { |name| GemPerson.arel_table[name] }
+        records = GemPerson.joins(:team).select(*columns, projection)
+        records = records.left_joins(:tags) if distinct
+        distinct ? records.distinct : records
+      end
+
+      define_method(:view_columns) { super() + [{ field: field }] }
     end
   end
 

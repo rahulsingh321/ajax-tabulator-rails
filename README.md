@@ -103,6 +103,11 @@ Several clicked columns (shift- or ctrl-click) sort in the order they were click
 sortable (`headerSort` not `false`) are accepted. Field names from the request never reach SQL unchecked, and a
 request with no usable column falls back to rule 2 or 3. A clicked field uses the table's `field_mappings` entry,
 or else the model's own column of that name, qualified with its table so it stays unambiguous across joins.
+An explicitly selected alias (SQL `AS` or an Arel alias node) takes precedence over a same-name model column.
+Both ordinary and mapped sorts append the model's primary key ascending to break ties across pages. Override
+the private `sort_tiebreakers(records)` hook to change that, or return `[]` for a projection that leaves the
+primary key out. Grouped queries can return their group keys instead. Explicit clicked sorts keep precedence
+over these tie-breakers. Default SQL orders remain table-owned and should include their own unique tie-breaker.
 
 ### Columns that are not a plain database column
 
@@ -128,12 +133,12 @@ end
 Each expression must give one value per row, ideally the text the column shows. Joining a has-many association
 instead repeats rows and breaks paging, so aggregate in a correlated subquery (`STRING_AGG` on PostgreSQL,
 `GROUP_CONCAT` on MySQL and SQLite). A clicked column uses its `sort_expressions` entry, then its `field_mappings`
-entry, then the model's own column. On top of the plain sort it:
+entry, then an explicitly selected alias, then the model's own column. On top of the plain sort it:
 
 - puts empty values last in both directions (emulated on MySQL, which has no `NULLS LAST`);
-- breaks ties by primary key so rows don't swap places between pages. Override the private `sort_tiebreakers`
-  to change that, or return `[]` when your query's `SELECT` leaves the key out;
 - selects each expression under a numbered alias when the query uses `DISTINCT`, which PostgreSQL requires.
+  Existing alias projections are reused without selecting them again. Arel projections reuse their underlying
+  expression, including when `model.*` exposes a same-name stored column.
 
 ## Development
 
@@ -143,6 +148,9 @@ ruby -Ilib -Itest -e 'Dir["test/**/*_test.rb"].each { |f| require "./#{f}" }'
 
 The sorting tests that need a database run when `AJAX_TABULATOR_TEST_DATABASE_URL` points at a PostgreSQL
 database. They only create temporary tables inside a transaction that is rolled back.
+The CI matrix runs the complete suite against Rails 7.0, 7.2 and 8.1 with PostgreSQL, including tied-value
+pagination, SQL/Arel aliases, DISTINCT and grouped projections, custom tie-breakers and multi-column sorts.
+Adapter SQL tests also check null ordering for MySQL/Trilogy and SQLite; these are not live database tests.
 
 ## Contributing
 Bug reports and pull requests are welcome on GitHub at https://github.com/rahulsingh321/ajax-tabulator-rails.
