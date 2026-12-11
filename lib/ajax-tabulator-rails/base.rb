@@ -1,5 +1,7 @@
 module AjaxTabulatorRails
   class Base
+    include DefaultSortable
+
     attr_reader :params, :options, :table
 
     def initialize(params, options = {})
@@ -25,7 +27,8 @@ module AjaxTabulatorRails
         data: sanitize_data(data),
         last_page: calculate_last_page,
         last_row: records_filtered_count,
-        columns: visible_columns
+        columns: visible_columns,
+        initial_sort: initial_sort
       }
     end
 
@@ -51,7 +54,7 @@ module AjaxTabulatorRails
     def retrieve_records
       records = fetch_records
       records = filter_records(records)
-      records = sort_records(records) if table.sortable?
+      records = order_records(records)
       records = paginate_records(records) if table.paginate?
       records
     end

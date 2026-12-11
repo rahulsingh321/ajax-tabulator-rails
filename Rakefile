@@ -1,9 +1,9 @@
 require "bundler/gem_tasks"
-require "rake"
+require "rake/testtask"
 
-task :default => :spec
-
-desc "Run the specs"
-task :spec do
-  sh "rspec"
+Rake::TestTask.new(:test) do |t|
+  t.libs << "lib" << "test"
+  t.test_files = FileList["test/**/*_test.rb"]
 end
+
+task :default => :test
